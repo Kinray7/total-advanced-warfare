@@ -13,7 +13,9 @@ const endpoint=relay&&owner?readFileSync('endpoint.txt','utf8').trim():'';
 const browser=await chromium.launch({headless:true,channel:'chrome',args:[
   '--mute-audio','--enable-unsafe-swiftshader','--disable-dev-shm-usage','--disable-background-timer-throttling'
 ]});
-const page=await browser.newPage({viewport:{width:960,height:640}});
+// Hosted Linux has software WebGL. Use the normal touch preset with a
+// smaller rendering buffer so shader compilation doesn't dominate networking.
+const page=await browser.newPage({viewport:{width:800,height:560},hasTouch:true,deviceScaleFactor:.35});
 page.setDefaultTimeout(70000);
 const errors=[];
 page.on('websocket',ws=>{
@@ -21,12 +23,17 @@ page.on('websocket',ws=>{
 });
 page.on('pageerror',e=>{errors.push(e.name);console.log('Browser error:',e.name)});
 page.on('response',r=>{ if (r.url().startsWith(site)&&r.status()>=400)console.log('HTTP',r.status(),new URL(r.url()).pathname); });
-await page.addInitScript(()=>{
+await page.addInitScript(withoutRTC=>{
   Object.defineProperty(Element.prototype,'requestPointerLock',{value:undefined});
   Object.defineProperty(Element.prototype,'webkitRequestPointerLock',{value:undefined});
   const RTC=window.RTCPeerConnection;
   window.connections=[];
   window.candidates=new Set();
+  if(withoutRTC){
+    for(const key of ['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection'])
+      Object.defineProperty(window,key,{value:undefined,configurable:true});
+    return;
+  }
   window.RTCPeerConnection=class extends RTC {
     constructor(...args){
       super(...args);
@@ -34,7 +41,7 @@ await page.addInitScript(()=>{
       this.addEventListener('icecandidate',e=>{if(e.candidate)window.candidates.add(e.candidate.type)});
     }
   };
-});
+},relay);
 const stats=()=>page.evaluate(async({relay,bytes})=>{
   if(relay)return {links:[{protocol:'wss',rtt:Number(document.querySelector('#hqConnection')?.dataset.rtt),in:bytes}]};
   const links=[];
@@ -51,6 +58,7 @@ const stats=()=>page.evaluate(async({relay,bytes})=>{
   return {links,ice:[...window.candidates]};
 },{relay,bytes});
 const game=page.frameLocator('#webBattle');
+const clock=async()=> (await game.locator('#clock').innerText()).split(':').reduce((m,s)=>m*60+Number(s),0);
 const ready=()=>page.waitForSelector('#hqReady');
 async function configure(map,tickets){
   await page.selectOption('#sb-map',map);
@@ -88,7 +96,8 @@ async function fight(index){
   while(Date.now()-begin<195000){
     if(await game.locator('#modal h2').isVisible()){
       const result=await game.locator('#modal h2').first().innerText();
-      if(/胜利|战斗结束/.test(result)) {
+      if(result==='战斗结束')throw Error('Simulation stopped without a winner');
+      if(/胜利/.test(result)) {
         rtts.sort((a,b)=>a-b);
         console.log('Result',index,result,'at',await game.locator('#clock').innerText(),
           'wall',Math.round((Date.now()-begin)/1000),'s, RTT median/p95 (ms)',rtts[Math.floor(rtts.length/2)],rtts[Math.floor(rtts.length*.95)],
@@ -106,19 +115,26 @@ async function fight(index){
       if (link.rtt>=0)rtts.push(link.rtt);
     }
     if(!engaged && await game.locator('#enter').isVisible()){
-      await game.locator('#enter').click({timeout:5000});
-      await page.keyboard.down('w'); await page.mouse.move(440,303);await page.mouse.down();
-      await sleep(1600); await page.mouse.up(); await page.keyboard.up('w');
-      if(await game.locator('body.pilot').count())await page.keyboard.press('f');
+      await game.locator('#enter').tap({timeout:15000});
+      await game.locator('body.pilot').waitFor({state:'attached',timeout:12000});
+      await page.keyboard.down('w');
+      if(await game.locator('#touchFire').isVisible())await game.locator('#touchFire').tap({timeout:10000});
+      await sleep(2200);await page.keyboard.up('w');
+      if(await game.locator('body.pilot').count())await game.locator('#touchExit').tap({timeout:12000});
       engaged=true;
       console.log('Pilot controls sent',index,JSON.stringify(network));
     }
-    if(migrate && index===3 && !handoff && Date.now()-begin>12500){
+    if(migrate && index===3 && !handoff && Date.now()-begin>(owner?17500:7000)){
       handoff=true;
+      const before=await clock();
+      assert.ok(before>3,'Clock did not advance');
       if(owner){
         console.log('Host reload at',await game.locator('#clock').innerText());
         await page.reload();
         await page.waitForSelector('#webBattle');
+        await page.waitForFunction(()=>document.getElementById('hqConnection')?.textContent.includes('兼容联机') ||
+            document.getElementById('hqConnection')?.textContent.includes('已连接房主'));
+        assert.ok(!(await page.textContent('#hqConnection')).includes('网页主机'));
         console.log('Former host rejoined',JSON.stringify(await stats()));
       }else{
         await page.waitForFunction(()=>document.querySelector('#hqConnection')?.textContent.includes('网页主机'));
@@ -126,6 +142,10 @@ async function fight(index){
         await sleep(3000);
         console.log('Promoted guest at',await game.locator('#clock').innerText());
       }
+      await game.locator('#clock').filter({hasNotText:'00:00'}).waitFor({timeout:7000});
+      const after=await clock();
+      assert.ok(after>=before-4,'Restoration lost more than four seconds');
+      console.log('Host reload continuity',before,after);
     }
     await sleep(950);
   }
