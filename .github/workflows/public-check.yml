@@ -6,6 +6,10 @@ on:
         description: Reload host during third match
         type: boolean
         default: false
+      relay:
+        description: Test temporary loopback-only WSS bridge
+        type: boolean
+        default: true
 permissions:
   contents: read
   actions: read
@@ -18,13 +22,38 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 14
     env:
+      RELAY: ${{ inputs.relay }}
       MIGRATE: ${{ inputs.migrate }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           sparse-checkout: .github
-      - run: npm install --ignore-scripts --no-save --no-audit --no-fund playwright-core@1.61.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --ignore-scripts --no-save --no-audit --no-fund playwright-core@1.61.0 ws@8.23.4
+      - name: Open temporary black-box test transport
+        if: matrix.seat == 'host' && inputs.relay
+        run: |
+          curl --fail --retry 2 -sSL https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64 -o cloudflared
+          echo "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2  cloudflared" | sha256sum -c -
+          chmod +x cloudflared
+          path="/$(openssl rand -hex 20)"
+          node .github/switch.mjs 8790 "$path" </dev/null >loopback.log 2>&1 &
+          echo $! > switch.pid
+          ./cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:8790 </dev/null >tunnel.log 2>&1 &
+          echo $! > tunnel.pid
+          for i in {1..32}; do
+            host=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' tunnel.log | head -1 || true)
+            if test -n "$host" && test "$(curl --max-time 6 -s -o /dev/null -w '%{http_code}' "$host$path")" = 404; then
+              echo "$host$path" > endpoint.txt
+              exit 0
+            fi
+            sleep 2
+          done
+          echo 'Temporary route unavailable'
+          exit 1
       - name: Create ephemeral test room
         if: matrix.seat == 'host'
         run: |
@@ -64,3 +93,9 @@ jobs:
           done
           cat host.log
           grep -q passed result
+      - name: Close temporary transport
+        if: always() && matrix.seat == 'host' && inputs.relay
+        run: |
+          for f in switch.pid tunnel.pid; do
+            if test -s "$f"; then kill "$(cat "$f")" || true; fi
+          done

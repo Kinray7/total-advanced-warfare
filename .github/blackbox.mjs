@@ -7,12 +7,18 @@ import assert from 'node:assert/strict';
 const site='https://kinray7.github.io/total-advanced-warfare/';
 const owner=process.argv[2]==='host';
 const migrate=process.env.MIGRATE==='true';
+const relay=process.env.RELAY==='true';
+let bytes=0;
+const endpoint=relay&&owner?readFileSync('endpoint.txt','utf8').trim():'';
 const browser=await chromium.launch({headless:true,channel:'chrome',args:[
   '--mute-audio','--enable-unsafe-swiftshader','--disable-dev-shm-usage','--disable-background-timer-throttling'
 ]});
 const page=await browser.newPage({viewport:{width:960,height:640}});
 page.setDefaultTimeout(70000);
 const errors=[];
+page.on('websocket',ws=>{
+  if(ws.url().includes('.trycloudflare.com/'))ws.on('framereceived',e=>{bytes+=e.payload.length;});
+});
 page.on('pageerror',e=>{errors.push(e.name);console.log('Browser error:',e.name)});
 page.on('response',r=>{ if (r.url().startsWith(site)&&r.status()>=400)console.log('HTTP',r.status(),new URL(r.url()).pathname); });
 await page.addInitScript(()=>{
@@ -29,7 +35,8 @@ await page.addInitScript(()=>{
     }
   };
 });
-const stats=()=>page.evaluate(async()=>{
+const stats=()=>page.evaluate(async({relay,bytes})=>{
+  if(relay)return {links:[{protocol:'wss',rtt:Number(document.querySelector('#hqConnection')?.dataset.rtt),in:bytes}]};
   const links=[];
   for(const pc of window.connections) {
     if(pc.connectionState==='closed') continue;
@@ -42,13 +49,19 @@ const stats=()=>page.evaluate(async()=>{
     }
   }
   return {links,ice:[...window.candidates]};
-});
+},{relay,bytes});
 const game=page.frameLocator('#webBattle');
 const ready=()=>page.waitForSelector('#hqReady');
 async function configure(map,tickets){
   await page.selectOption('#sb-map',map);
   await page.waitForFunction(m=>document.querySelector('#sb-map').value===m,map);
   await sleep(800);
+  if(map==='20'){
+    await page.selectOption('[data-alliance="1"]','0');
+    await sleep(500);
+    await page.selectOption('[data-alliance="3"]','2');
+    await sleep(500);
+  }
   await page.fill('#sb-tickets',String(tickets));
   await page.press('#sb-tickets','Tab');
   await sleep(800);
@@ -68,7 +81,7 @@ async function deploy(){
 }
 async function fight(index){
   await deploy();
-  const begin=Date.now();
+  const begin=Date.now(),initialBytes=bytes;
   let handoff=false, peak=0, engaged=false;
   const rtts=[];
   console.log('Field',index,JSON.stringify(await stats()));
@@ -79,8 +92,9 @@ async function fight(index){
         rtts.sort((a,b)=>a-b);
         console.log('Result',index,result,'at',await game.locator('#clock').innerText(),
           'wall',Math.round((Date.now()-begin)/1000),'s, RTT median/p95 (ms)',rtts[Math.floor(rtts.length/2)],rtts[Math.floor(rtts.length*.95)],
-          'received KiB',Math.round(peak/1024),'errors',errors.length);
-        assert.ok(engaged && peak>6000,'A real WebRTC session was not observed');
+          'received KiB',Math.round((peak-initialBytes)/1024),'errors',errors.length);
+        assert.ok(engaged && peak-initialBytes>6000,'No active gameplay connection');
+        if(index===3 && migrate)assert.ok(handoff,'Third match ended before transfer');
         if(await game.locator('#hqAgain').isVisible()){await sleep(4000);await game.locator('#hqAgain').click();}
         await ready();
         return;
@@ -99,7 +113,7 @@ async function fight(index){
       engaged=true;
       console.log('Pilot controls sent',index,JSON.stringify(network));
     }
-    if(migrate && index===3 && !handoff && Date.now()-begin>15000){
+    if(migrate && index===3 && !handoff && Date.now()-begin>12500){
       handoff=true;
       if(owner){
         console.log('Host reload at',await game.locator('#clock').innerText());
@@ -118,10 +132,14 @@ async function fight(index){
   throw Error('Match did not finish within time budget');
 }
 try{
-  const code=owner?'':readFileSync('room.txt','utf8').trim();
+  const [code,address]=owner?['',endpoint]:readFileSync('room.txt','utf8').trim().split(' ');
+  if(relay)assert.match(address,/^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/[a-f0-9]{40}$/);
   if(!owner)assert.match(code,/^[A-Z0-9]{6}$/);
-  await page.goto(site+(owner?'':'?room='+code),{waitUntil:'domcontentloaded'});
-  await page.waitForFunction(()=>document.querySelector('#hqConnection')?.textContent.includes('WebRTC'));
+  const params=new URLSearchParams({lobby:1});
+  if(!owner)params.set('room',code);
+  if(relay)params.set('relay',address);
+  await page.goto(site+'?'+params,{waitUntil:'domcontentloaded'});
+  await page.waitForFunction(kind=>document.querySelector('#hqConnection')?.textContent.includes(kind),relay?'WebSocket':'WebRTC');
   await page.fill('#hqName',owner?'Dune':'Reef');
   await page.click(owner?'#hqCreate':'#hqJoin');
   await ready();
@@ -129,14 +147,16 @@ try{
     await configure('8',45);
     const key=await page.innerText('#hqRoomCode');
     assert.match(key,/^[A-Z0-9]{6}$/);
-    writeFileSync('room.txt',key);
+    writeFileSync('room.txt',key+(relay?' '+address:''));
   }
   console.log('Lobby reached',process.argv[2]);
   await page.waitForFunction(()=>document.querySelector('#hqCount')?.textContent.startsWith('2 /'),null,{timeout:140000});
   await fight(1);
   if(owner)await configure('20',60);
+  await page.waitForFunction(()=>document.querySelector('[data-alliance="1"]')?.value==='0'&&document.querySelector('[data-alliance="3"]')?.value==='2');
   await fight(2);
   if(owner)await configure('normandy',100);
+  await page.waitForFunction(()=>document.querySelector('#sb-map')?.value==='normandy');
   await fight(3);
   assert.deepEqual(errors,[]);
   console.log('All three public matches completed');
