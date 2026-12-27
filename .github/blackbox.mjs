@@ -13,8 +13,10 @@ const endpoint=relay&&owner?readFileSync('endpoint.txt','utf8').trim():'';
 const browser=await chromium.launch({headless:true,channel:'chrome',args:[
   '--mute-audio','--enable-unsafe-swiftshader','--disable-dev-shm-usage','--disable-background-timer-throttling'
 ]});
-// Hosted Linux has software WebGL. Use the normal touch preset with a
-// smaller rendering buffer so shader compilation doesn't dominate networking.
+// Network-only runner. Software rasterization can block the event loop for
+// tens of seconds. Keep the DOM/HUD, inputs, WebGL setup and clocks intact.
+// Full 3D rendering is tested separately on the graphics-equipped machine.
+console.log('Network test: two hosts, touch HUD, no GPU draw calls');
 const page=await browser.newPage({viewport:{width:800,height:560},hasTouch:true,deviceScaleFactor:.35});
 page.setDefaultTimeout(70000);
 const errors=[];
@@ -24,6 +26,9 @@ page.on('websocket',ws=>{
 page.on('pageerror',e=>{errors.push(e.name);console.log('Browser error:',e.name)});
 page.on('response',r=>{ if (r.url().startsWith(site)&&r.status()>=400)console.log('HTTP',r.status(),new URL(r.url()).pathname); });
 await page.addInitScript(withoutRTC=>{
+  for(const key of ['drawElements','drawArrays','drawElementsInstanced','drawArraysInstanced','drawRangeElements']){
+    Object.defineProperty(WebGL2RenderingContext.prototype,key,{value:()=>{}});
+  }
   Object.defineProperty(Element.prototype,'requestPointerLock',{value:undefined});
   Object.defineProperty(Element.prototype,'webkitRequestPointerLock',{value:undefined});
   const RTC=window.RTCPeerConnection;
