@@ -47,7 +47,7 @@ const game=page.frameLocator('#webBattle');
 const ready=()=>page.waitForSelector('#hqReady');
 async function configure(map,tickets){
   await page.selectOption('#sb-map',map);
-  await page.waitForFunction(m=>document.querySelector('#sb-map').value===m,m);
+  await page.waitForFunction(m=>document.querySelector('#sb-map').value===m,map);
   await sleep(800);
   await page.fill('#sb-tickets',String(tickets));
   await page.press('#sb-tickets','Tab');
