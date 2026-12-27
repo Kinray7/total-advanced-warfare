@@ -1,0 +1,66 @@
+name: Public multiplayer check
+on:
+  workflow_dispatch:
+    inputs:
+      migrate:
+        description: Reload host during third match
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  match:
+    strategy:
+      fail-fast: false
+      matrix:
+        seat: [host, guest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    env:
+      MIGRATE: ${{ inputs.migrate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - run: npm install --ignore-scripts --no-save --no-audit --no-fund playwright-core@1.61.0
+      - name: Create ephemeral test room
+        if: matrix.seat == 'host'
+        run: |
+          ( node .github/blackbox.mjs host > host.log 2>&1 && echo passed > result || echo failed > result ) </dev/null >/dev/null 2>&1 &
+          for i in {1..65}; do
+            if test -s room.txt; then exit 0; fi
+            if test -s result; then break; fi
+            sleep 2
+          done
+          cat host.log
+          exit 1
+      - uses: actions/upload-artifact@v4
+        if: matrix.seat == 'host'
+        with:
+          name: ephemeral-room-${{ github.run_attempt }}
+          path: room.txt
+          retention-days: 1
+      - name: Locate this run's invitation
+        if: matrix.seat == 'guest'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in {1..36}; do
+            if gh run download "$GITHUB_RUN_ID" -n "ephemeral-room-$GITHUB_RUN_ATTEMPT" -R "$GITHUB_REPOSITORY" 2>/dev/null; then exit 0; fi
+            sleep 4
+          done
+          exit 1
+      - name: Join from the second runner
+        if: matrix.seat == 'guest'
+        run: node .github/blackbox.mjs guest
+      - name: Verify host results
+        if: matrix.seat == 'host'
+        run: |
+          for i in {1..156}; do
+            if test -s result; then break; fi
+            sleep 5
+          done
+          cat host.log
+          grep -q passed result
