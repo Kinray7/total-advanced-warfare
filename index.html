@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no" />
+    <meta name="theme-color" content="#101b26" />
+    <link rel="icon" href="./insignia.svg" />
+    <title>全面高级战争 · 寒川三角洲</title>
+    <script type="module" crossorigin src="./assets/index-Csu3z8di.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CPJKKlAI.css">
+  </head>
+  <body>
+    <canvas id="field" tabindex="0"></canvas>
+    <div id="atmosphere"></div>
+    <div id="damage"></div>
+    <div id="root">
+      <div id="markers"></div>
+      <header>
+        <div id="brand">
+          <img src="./insignia.svg" alt="" />
+          <div>
+            <h1>全面高级战争</h1>
+            <small>TOTAL ADVANCED WARFARE</small>
+          </div>
+        </div>
+        <div id="score">
+          <div class="team blue">
+            <span id="blue"></span><strong>蓝方</strong><b id="t0">500</b>
+            <div class="bar"><i></i></div>
+          </div>
+          <div id="chrono"><strong id="clock">00:00</strong><span id="mode">征服模式</span></div>
+          <div class="team red">
+            <span id="red"></span><strong>红方</strong><b id="t1">500</b>
+            <div class="bar"><i></i></div>
+          </div>
+        </div>
+        <nav id="actions"></nav>
+      </header>
+      <aside id="money" class="strategy">
+        <div class="balance">
+          <span id="cashIcon"></span><b id="cash">6,500</b><span id="income">+1,000 / 15s</span>
+        </div>
+        <button id="factory"></button>
+      </aside>
+      <section id="roster" hidden></section>
+      <aside id="minimap">
+        <div id="zone">
+          <span id="sector">寒川三角洲</span><small id="gridSize">12 × 12</small
+          ><button class="strategy" id="overview"></button>
+        </div>
+        <canvas width="416" height="416" id="radar" title="左键定位 · 右键下令"></canvas>
+        <div id="fireGuide" hidden></div>
+      </aside>
+      <section id="commands" class="strategy">
+        <div id="orders"></div>
+        <div id="tips">
+          <span><kbd>左键</kbd> 选择</span><span><kbd>右键</kbd> 下令</span><span><kbd>滚轮</kbd> 缩放</span
+          ><span><kbd>Q</kbd><kbd>E</kbd> 旋转</span>
+        </div>
+      </section>
+      <section id="unit">
+        <div id="unitHead">
+          <span id="unitNo"></span>
+          <h2 id="unitName"></h2>
+          <span id="unitState"></span>
+        </div>
+        <div class="stats">
+          <div id="portrait"></div>
+          <div id="bars"></div>
+        </div>
+        <div id="ground"></div>
+        <button id="special" hidden></button><button id="enter" class="gold"></button>
+      </section>
+      <div id="fieldUI" hidden>
+        <div id="compass"></div>
+        <div id="reticle"><i></i><i></i><i></i><i></i><b></b><small></small></div>
+        <div id="pilotHelp"></div>
+        <div id="optic"></div>
+        <div id="sight" hidden>
+          <div class="corners">
+            <i id="rangeMode"></i><i id="magnify"></i><i id="elevation"></i><i id="heading"></i>
+          </div>
+          <svg viewBox="0 0 420 260" fill="none" stroke="currentColor" stroke-width="1.1">
+            <path
+              d="M12 130h133m130 0h133M32 125v10m20-10v10m20-15v20m20-15v10m20-10v10m20-15v20m156-20v20m20-15v10m20-10v10m20-15v20m20-15v10m20-10v10M199 164h22m-28 18h34m-21 18h8m-9 15h10M210 162v64"
+            />
+            <path d="M174 115V96h19m34 0h19v19m0 30v12h-19m-34 0h-19v-12" />
+          </svg>
+        </div>
+        <div id="lockHud" hidden></div>
+        <div id="ammoHud"></div>
+      </div>
+      <div id="warning" hidden>⚠　已脱离任务区域 · 切回指挥视角后自动归队</div>
+      <div id="toast"></div>
+      <div id="modal" hidden><div class="dialog"></div></div>
+    </div>
+    <div id="loading">
+      <img src="./insignia.svg" /><b>全面高级战争</b><span>正在部署战场</span><progress></progress>
+    </div>
+  </body>
+</html>
