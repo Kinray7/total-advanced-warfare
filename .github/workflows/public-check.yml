@@ -1,15 +1,5 @@
 name: Public multiplayer check
-on:
-  workflow_dispatch:
-    inputs:
-      migrate:
-        description: Reload host during third match
-        type: boolean
-        default: false
-      relay:
-        description: Test temporary loopback-only WSS bridge
-        type: boolean
-        default: true
+on: workflow_dispatch
 permissions:
   contents: read
   actions: read
@@ -20,10 +10,7 @@ jobs:
       matrix:
         seat: [host, guest]
     runs-on: ubuntu-latest
-    timeout-minutes: 14
-    env:
-      RELAY: ${{ inputs.relay }}
-      MIGRATE: ${{ inputs.migrate }}
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,29 +19,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: npm install --ignore-scripts --no-save --no-audit --no-fund playwright-core@1.61.0 ws@8.23.4
-      - name: Open temporary black-box test transport
-        if: matrix.seat == 'host' && inputs.relay
-        run: |
-          curl --fail --retry 2 -sSL https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64 -o cloudflared
-          echo "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2  cloudflared" | sha256sum -c -
-          chmod +x cloudflared
-          path="/$(openssl rand -hex 20)"
-          node .github/switch.mjs 8790 "$path" </dev/null >loopback.log 2>&1 &
-          echo $! > switch.pid
-          ./cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:8790 </dev/null >tunnel.log 2>&1 &
-          echo $! > tunnel.pid
-          for i in {1..32}; do
-            host=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' tunnel.log | head -1 || true)
-            if test -n "$host" && test "$(curl --max-time 6 -s -o /dev/null -w '%{http_code}' "$host$path")" = 404; then
-              echo "$host$path" > endpoint.txt
-              exit 0
-            fi
-            sleep 2
-          done
-          echo 'Temporary route unavailable'
-          exit 1
-      - name: Create ephemeral test room
+      - run: npm install --ignore-scripts --no-save --no-audit --no-fund playwright-core@1.61.0
+      - name: Open a room on the public game page
         if: matrix.seat == 'host'
         run: |
           ( node .github/blackbox.mjs host > host.log 2>&1 && echo passed > result || echo failed > result ) </dev/null >/dev/null 2>&1 &
@@ -70,8 +36,9 @@ jobs:
         with:
           name: ephemeral-room-${{ github.run_attempt }}
           path: room.txt
+          if-no-files-found: error
           retention-days: 1
-      - name: Locate this run's invitation
+      - name: Find the six-character invitation
         if: matrix.seat == 'guest'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -81,9 +48,16 @@ jobs:
             sleep 4
           done
           exit 1
-      - name: Join from the second runner
+      - name: Join and play on the second runner
         if: matrix.seat == 'guest'
         run: node .github/blackbox.mjs guest
+      - uses: actions/upload-artifact@v4
+        if: matrix.seat == 'guest'
+        with:
+          name: guest-results-${{ github.run_attempt }}
+          path: guest.json
+          if-no-files-found: error
+          retention-days: 1
       - name: Verify host results
         if: matrix.seat == 'host'
         run: |
@@ -93,9 +67,13 @@ jobs:
           done
           cat host.log
           grep -q passed result
-      - name: Close temporary transport
-        if: always() && matrix.seat == 'host' && inputs.relay
+      - name: Compare outcomes and elapsed times from both machines
+        if: matrix.seat == 'host'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          for f in switch.pid tunnel.pid; do
-            if test -s "$f"; then kill "$(cat "$f")" || true; fi
+          for i in {1..25}; do
+            if gh run download "$GITHUB_RUN_ID" -n "guest-results-$GITHUB_RUN_ATTEMPT" -R "$GITHUB_REPOSITORY" 2>/dev/null; then break; fi
+            sleep 4
           done
+          node .github/blackbox.mjs compare
