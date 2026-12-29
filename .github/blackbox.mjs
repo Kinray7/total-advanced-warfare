@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 const site='https://kinray7.github.io/total-advanced-warfare/';
 const role=process.argv[2];
 const owner=role==='host';
-const battles=[['8',45],['20',60],['normandy',100]];
+const battles=[['custom',45],['20',60],['quarry',75]];
+const chartName='Ridge 15';
 
 if(role==='compare'){
   const [a,b]=['host','guest'].map(seat=>JSON.parse(readFileSync(seat+'.json','utf8')));
@@ -115,14 +116,47 @@ async function guestReady(){
     return el?.dataset.path==='relay'&&!el.textContent.includes('网页主机')&&Number(el.dataset.checkpoint)>0;
   });
 }
+// The test harness distributes only an invitation and a public, UI-generated
+// map link. Both runners independently decode it before entering the room.
+async function chart(){
+  const button=id=>'[data-act="'+id+'"]';
+  async function share(){
+    await page.click(button('share'));
+    const link=await page.inputValue('[data-code]');
+    await page.click(button('cancel'));
+    return link;
+  }
+  let link;
+  if(owner){
+    await page.goto(site+'?editor=1&theater=15');
+    await page.tap('[data-tool=marsh]');
+    const board=page.locator('.ed-board canvas');
+    const {width,height}=await board.boundingBox();
+    for(const i of [4,10])await board.tap({position:{x:width*(i+.5)/15,y:height/2}});
+    link=await share();
+    writeFileSync('chart.txt',link);
+  }else link=readFileSync('chart.txt','utf8').trim();
+  assert(link.startsWith(site+'?editor=1#taw1=') && link.length<12000,'Invalid public map link');
+  await page.goto(link,{waitUntil:'domcontentloaded'});
+  assert.equal((await page.innerText('[data-size]')).trim(),'15 × 15');
+  assert.ok(await share()===link,'The imported map has changed');
+  if(owner){
+    await page.tap(button('library'));
+    await page.fill('[data-map-name]',chartName);
+    await page.tap(button('saveAs'));
+    await page.waitForSelector('.ed-cover',{state:'hidden'});
+  }
+  console.log('Public editor shared 15x15 chart verified',link.length);
+}
 async function configure(map,tickets){
-  await page.selectOption('#sb-map',map);
+  if(map==='custom')await page.selectOption('#sb-library',{label:chartName});
+  else await page.selectOption('#sb-map',map);
   await page.waitForFunction(m=>document.querySelector('#sb-map').value===m,map);
   await sleep(800);
-  if(map==='20'){
-    await page.selectOption('[data-alliance="1"]','0');
+  if(map==='20'||map==='quarry'){
+    await page.selectOption('[data-alliance="1"]',map==='20'?'0':'1');
     await sleep(500);
-    await page.selectOption('[data-alliance="3"]','2');
+    await page.selectOption('[data-alliance="3"]',map==='20'?'2':'3');
     await sleep(500);
   }
   await page.fill('#sb-tickets',String(tickets));
@@ -133,7 +167,9 @@ async function deploy(map,tickets){
   await page.waitForFunction(({map,tickets})=>document.querySelector('#sb-map')?.value===map &&
       document.querySelector('#sb-tickets')?.value===String(tickets) &&
       (map!=='20'||(document.querySelector('[data-alliance="1"]')?.value==='0' &&
-        document.querySelector('[data-alliance="3"]')?.value==='2')),{map,tickets});
+        document.querySelector('[data-alliance="3"]')?.value==='2')) &&
+      (map!=='quarry'||(document.querySelector('[data-alliance="1"]')?.value==='1' &&
+        document.querySelector('[data-alliance="3"]')?.value==='3')),{map,tickets});
   const until=Date.now()+150000;
   while(Date.now()<until){
     if(await page.isVisible('#webBattle'))return;
@@ -149,11 +185,26 @@ async function deploy(map,tickets){
 async function pilot(index){
   await game.locator('#enter').tap({timeout:15000});
   await game.locator('body.pilot').waitFor({state:'attached',timeout:12000});
-  await page.keyboard.down('w');
+  await game.locator('#touchFire').waitFor({timeout:12000});
+  await sleep(900);
+  const client=await page.context().newCDPSession(page);
+  const center=async id=>{
+    const b=await game.locator('#'+id).boundingBox();
+    return {x:b.x+b.width/2,y:b.y+b.height/2};
+  };
+  const left={...await center('touchStick'),id:1}, right={...await center('touchFire'),id:2};
+  const touch=(type,...touchPoints)=>client.send('Input.dispatchTouchEvent',{type,touchPoints});
   try{
-    if(await game.locator('#touchFire').isVisible())await game.locator('#touchFire').tap({timeout:10000});
-    await sleep(2200);
-  }finally{await page.keyboard.up('w');}
+    await touch('touchStart',left,right);
+    await touch('touchMove',{...left,y:left.y-40},{...right,x:right.x+23,y:right.y-5});
+    await sleep(1100);
+    assert.equal(await game.locator('.thumbPad.held').count(),2);
+    console.log('Both sticks active',index,'ammo',await game.locator('#ammo').innerText());
+  }finally{
+    await touch('touchEnd');
+    await client.detach();
+  }
+  assert.equal(await game.locator('.thumbPad.held').count(),0);
   if(await game.locator('body.pilot').count())await game.locator('#touchExit').tap({timeout:12000});
   await game.locator('body:not(.pilot)').waitFor({state:'attached'});
   console.log('Pilot controls sent',index,JSON.stringify(await network()));
@@ -235,6 +286,7 @@ async function fight(index,map,tickets){
   throw Error('Match did not finish within time budget');
 }
 try{
+  await chart();
   const code=owner?'':readFileSync('room.txt','utf8').trim();
   if(!owner)assert.ok(/^[A-Z0-9]{6}$/.test(code),'Invalid room invitation');
   await page.goto(site+(owner?'':'?room='+code),{waitUntil:'domcontentloaded'});

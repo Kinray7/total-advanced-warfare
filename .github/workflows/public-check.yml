@@ -35,7 +35,9 @@ jobs:
         if: matrix.seat == 'host'
         with:
           name: ephemeral-room-${{ github.run_attempt }}
-          path: room.txt
+          path: |
+            room.txt
+            chart.txt
           if-no-files-found: error
           retention-days: 1
       - name: Find the six-character invitation
