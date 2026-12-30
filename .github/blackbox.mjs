@@ -41,6 +41,36 @@ await page.exposeFunction('recordClientRtt',value=>{
   if(Number.isFinite(value)&&value>=0)rtts.push(value);
 });
 const traffic={host:0,join:0,in:0,out:0};
+// The browser's monotonic timestamps exclude test runner callback delays.
+// Track only existing keepalives. A reload can change both role and edge.
+const monitor=await page.context().newCDPSession(page);
+const sockets=new Map(), legs=new Map();
+let round=0;
+monitor.on('Network.webSocketCreated',({requestId,url})=>{
+  const side=new URL(url).pathname.match(/^\/[A-Z0-9]{6}\/(host|join)$/)?.[1];
+  if(side)sockets.set(requestId,{side,edge:'unknown',pending:[]});
+});
+monitor.on('Network.webSocketHandshakeResponseReceived',({requestId,response})=>{
+  const socket=sockets.get(requestId);
+  if(!socket||response.status!==101)return;
+  const ray=Object.entries(response.headers).find(([name])=>name.toLowerCase()==='cf-ray');
+  socket.edge=ray?.[1]?.match(/-([A-Z]{3})$/)?.[1]||'unknown';
+  console.log('Relay edge',socket.side,socket.edge);
+});
+monitor.on('Network.webSocketClosed',({requestId})=>sockets.delete(requestId));
+monitor.on('Network.webSocketFrameSent',({requestId,timestamp,response})=>{
+  if(response.opcode===1&&response.payloadData==='ping')
+    sockets.get(requestId)?.pending.push({round,timestamp});
+});
+monitor.on('Network.webSocketFrameReceived',({requestId,timestamp,response})=>{
+  if(response.opcode!==1||response.payloadData!=='pong')return;
+  const socket=sockets.get(requestId),sent=socket?.pending.shift();
+  if(!sent||!round||sent.round!==round)return;
+  const key=socket.side+' '+socket.edge;
+  if(!legs.has(key))legs.set(key,[]);
+  legs.get(key).push(Math.round((timestamp-sent.timestamp)*1000));
+});
+await monitor.send('Network.enable');
 page.on('websocket',ws=>{
   const url=new URL(ws.url());
   const route=url.pathname.match(/\/[A-Z0-9]{6}\/(host|join)\/?$/);
@@ -252,6 +282,8 @@ async function fight(index,map,tickets){
   const begin=Date.now(),initial={...traffic};
   let recovered=false;
   rtts.length=0;
+  legs.clear();
+  round=index;
   if(!owner)await guestReady();
   console.log('Field',index,JSON.stringify(await network()));
   await pilot(index);
@@ -262,6 +294,12 @@ async function fight(index,map,tickets){
       if(/胜利$/.test(winner)){
         await sleep(450);
         const seconds=await clock(),rx=traffic.in-initial.in,tx=traffic.out-initial.out;
+        round=0;
+        for(const [leg,samples] of legs){
+          samples.sort((a,b)=>a-b);
+          console.log('Relay keepalive',index,leg,'samples',samples.length,'median/p95 (ms)',
+            samples[Math.floor(samples.length/2)],samples[Math.floor(samples.length*.95)]);
+        }
         rtts.sort((a,b)=>a-b);
         console.log('Result',index,winner,'at',seconds,'s, wall',Math.round((Date.now()-begin)/1000),
           's, guest RTT median/p95 (ms)',rtts[Math.floor(rtts.length/2)]??'-',rtts[Math.floor(rtts.length*.95)]??'-',
